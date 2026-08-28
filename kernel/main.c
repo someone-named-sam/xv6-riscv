@@ -5,7 +5,8 @@
 #include "defs.h"
 
 volatile static int started = 0;
-
+extern void shminit(void);
+extern void mboxinit(void);
 // start() jumps here in supervisor mode on all CPUs.
 void
 main()
@@ -30,6 +31,10 @@ main()
     virtio_disk_init(); // emulated hard disk
     userinit();      // first user process
     __sync_synchronize();
+    //---------------------------
+    shminit();
+    mboxinit();
+    //----------------------
     started = 1;
   } else {
     while(started == 0)

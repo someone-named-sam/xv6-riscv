@@ -9,6 +9,12 @@ struct sleeplock;
 struct stat;
 struct superblock;
 
+
+typedef uint64 pte_t;
+typedef uint64* pagetable_t;  // 512 PTEs
+
+
+
 // bio.c
 void            binit(void);
 struct buf*     bread(uint, uint);
@@ -54,6 +60,8 @@ void            stati(struct inode*, struct stat*);
 int             writei(struct inode*, int, uint64, uint, uint);
 void            itrunc(struct inode*);
 void            ireclaim(int);
+//----------MODIFICATION-------------
+int symlink(const char *target, const char *path);
 
 // kalloc.c
 void*           kalloc(void);
@@ -183,3 +191,38 @@ void            virtio_disk_intr(void);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x)/sizeof((x)[0]))
+
+
+// kernel/defs.h (add)
+void mboxinit(void);
+int mbox_create(int key);
+int mbox_send(int mbox_id, int msg);
+int mbox_recv(int mbox_id, int *msg);
+
+void shminit(void);
+int shm_create(int key);
+uint64 shm_get(int key);
+int shm_close(int key);
+
+
+void ref_inc(uint64 pa);
+void ref_dec(uint64 pa);
+int  ref_get(uint64 pa);
+
+// kernel/defs.h
+
+void mru_init(void);
+void mru_touch(struct proc*, uint64);
+void mru_remove(struct proc*, uint64);
+void dumpmru_to_console(void);
+int ensure_free_page(void);
+int handle_cow_fault(struct proc*, uint64);
+int handle_pgfault_or_invalid(struct proc*, uint64);
+struct proc* find_proc_by_pid(int pid);
+
+
+int free_pages_available(void);
+
+
+
+

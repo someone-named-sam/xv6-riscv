@@ -1,3 +1,6 @@
+typedef uint64* pagetable_t; // 512 PTEs
+
+#include "param.h"
 // Saved registers for kernel context switches.
 struct context {
   uint64 ra;
@@ -81,6 +84,38 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+// in proc.h (near other includes / defines)
+#define MAX_SWAP_PAGES 128   // adjust this reasonably for your tests
+#define MAX_MRU_ENTRIES 4096 // optional limit for MRU nodes
+
+
+
+struct pagestat {
+  int page_faults;
+  int swap_ins;
+  int swap_outs;
+};
+
+// per-process fixed-size "swap area" (in-memory for simplicity)
+struct swap_slot {
+  uint64 va;           // which virtual page is stored here (page-aligned)
+  char data[PGSIZE];   // page contents
+  int valid;           // 1 if slot in use
+};
+
+
+
+
+
+struct mru_node {
+  struct proc *p;
+  uint64 va; // page-aligned virtual address
+  struct mru_node *next;
+  struct mru_node *prev;
+};
+
+
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -104,4 +139,11 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  struct pagestat pagestat;
+  struct swap_slot swaparea[MAX_SWAP_PAGES];
+
+
 };
+
+

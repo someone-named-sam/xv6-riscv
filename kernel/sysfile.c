@@ -16,6 +16,8 @@
 #include "file.h"
 #include "fcntl.h"
 
+
+
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
 static int
@@ -301,7 +303,7 @@ create(char *path, short type, short major, short minor)
   return 0;
 }
 
-uint64
+/*uint64
 sys_open(void)
 {
   char path[MAXPATH];
@@ -368,7 +370,110 @@ sys_open(void)
   end_op();
 
   return fd;
+}*/
+
+
+uint64
+sys_open(void)
+{
+  char path[MAXPATH];
+  int fd, omode;
+  struct file *f;
+  struct inode *ip;
+  int n;
+
+  argint(1, &omode);
+  if((n = argstr(0, path, MAXPATH)) < 0)
+    return -1;
+
+  begin_op();
+
+  if(omode & O_CREATE){
+    ip = create(path, T_FILE, 0, 0);
+    if(ip == 0){
+      end_op();
+      return -1;
+    }
+  } else {
+    if((ip = namei(path)) == 0){
+      end_op();
+      return -1;
+    }
+    ilock(ip);
+
+    // ========================
+    // SYMLINK RESOLUTION START
+    // ========================
+    int depth = 0;
+    while(ip->type == T_SYMLINK && !(omode & O_NOFOLLOW)) {
+      if(depth++ > 10){
+        iunlockput(ip);
+        end_op();
+        return -1; // too many recursive symlinks
+      }
+
+      char target[MAXPATH];
+      int n = readi(ip, 0, (uint64)target, 0, MAXPATH-1);
+      if(n < 0){
+        iunlockput(ip);
+        end_op();
+        return -1;
+      }
+      target[n] = 0;
+
+      iunlockput(ip);       // unlock current symlink
+      if((ip = namei(target)) == 0){  // resolve target
+        end_op();
+        return -1;
+      }
+      ilock(ip);  // lock the resolved inode
+    }
+    // ========================
+    // SYMLINK RESOLUTION END
+    // ========================
+
+    if(ip->type == T_DIR && omode != O_RDONLY){
+      iunlockput(ip);
+      end_op();
+      return -1;
+    }
+  }
+
+  if(ip->type == T_DEVICE && (ip->major < 0 || ip->major >= NDEV)){
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+
+  if((f = filealloc()) == 0 || (fd = fdalloc(f)) < 0){
+    if(f)
+      fileclose(f);
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+
+  if(ip->type == T_DEVICE){
+    f->type = FD_DEVICE;
+    f->major = ip->major;
+  } else {
+    f->type = FD_INODE;
+    f->off = 0;
+  }
+  f->ip = ip;
+  f->readable = !(omode & O_WRONLY);
+  f->writable = (omode & O_WRONLY) || (omode & O_RDWR);
+
+  if((omode & O_TRUNC) && ip->type == T_FILE){
+    itrunc(ip);
+  }
+
+  iunlock(ip);
+  end_op();
+
+  return fd;
 }
+
 
 uint64
 sys_mkdir(void)
@@ -503,3 +608,19 @@ sys_pipe(void)
   }
   return 0;
 }
+
+
+
+//--------------------MODIFICATION------------------------
+uint64
+sys_symlink(void)
+{
+  char target[MAXPATH], path[MAXPATH];
+
+  argstr(0, target, MAXPATH);
+  argstr(1, path, MAXPATH);
+
+  return symlink(target, path);
+}
+//--------------------MODIFICATION------------------------
+

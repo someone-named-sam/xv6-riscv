@@ -6,6 +6,9 @@
 #include "proc.h"
 #include "defs.h"
 
+
+struct spinlock proc_lock;
+
 struct cpu cpus[NCPU];
 
 struct proc proc[NPROC];
@@ -110,7 +113,7 @@ static struct proc*
 allocproc(void)
 {
   struct proc *p;
-
+  
   for(p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
     if(p->state == UNUSED) {
@@ -124,6 +127,8 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+
+
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -170,6 +175,10 @@ freeproc(struct proc *p)
   p->xstate = 0;
   p->state = UNUSED;
 }
+
+
+
+
 
 // Create a user page table for a given process, with no user memory,
 // but with trampoline and trapframe pages.
@@ -537,7 +546,7 @@ forkret(void)
 // Sleep on channel chan, releasing condition lock lk.
 // Re-acquires lk when awakened.
 void
-sleep(void *chan, struct spinlock *lk)
+  sleep(void *chan, struct spinlock *lk)
 {
   struct proc *p = myproc();
   
@@ -685,3 +694,22 @@ procdump(void)
     printf("\n");
   }
 }
+
+
+
+
+struct proc* find_proc_by_pid(int pid)
+{
+  struct proc *p;
+
+  acquire(&pid_lock);
+  for(p = proc; p < &proc[NPROC]; p++){
+    if(p->pid == pid){
+      release(&pid_lock);
+      return p;
+    }
+  }
+  release(&pid_lock);
+  return 0;
+}
+

@@ -440,12 +440,50 @@ bmap(struct inode *ip, uint bn)
     return addr;
   }
 
+  //------------------MODIFIED----------------------
+  bn -= NINDIRECT;
+  if(bn < NINDIRECT * NINDIRECT){
+    // Allocate doubly indirect block if missing
+    if((addr = ip->addrs[NDIRECT+1]) == 0){
+      addr = balloc(ip->dev);
+      if(addr == 0)
+        return 0;
+      ip->addrs[NDIRECT+1] = addr;
+    }
+    bp = bread(ip->dev, addr);
+    a = (uint*)bp->data;
+    uint first = bn / NINDIRECT;
+    uint second = bn % NINDIRECT;
+
+    if((addr = a[first]) == 0){
+      addr = balloc(ip->dev);
+      if(addr){
+        a[first] = addr;
+        log_write(bp);
+      }
+    }
+    brelse(bp);
+
+    bp = bread(ip->dev, a[first]);
+    a = (uint*)bp->data;
+    if((addr = a[second]) == 0){
+      addr = balloc(ip->dev);
+      if(addr){
+        a[second] = addr;
+        log_write(bp);
+      }
+      
+    }
+    brelse(bp);
+    return addr;
+  }
+
   panic("bmap: out of range");
 }
 
 // Truncate inode (discard contents).
 // Caller must hold ip->lock.
-void
+/*void
 itrunc(struct inode *ip)
 {
   int i, j;
@@ -473,7 +511,61 @@ itrunc(struct inode *ip)
 
   ip->size = 0;
   iupdate(ip);
+}*/
+
+
+// [MODIFIED] itrunc() now handles doubly-indirect freeing
+void
+itrunc(struct inode *ip)
+{
+  struct buf *bp1, *bp2;
+  uint *a1, *a2;
+
+  // Free direct blocks
+  for(int i = 0; i < NDIRECT; i++){
+    if(ip->addrs[i]){
+      bfree(ip->dev, ip->addrs[i]);
+      ip->addrs[i] = 0;
+    }
+  }
+
+  // Free single indirect
+  if(ip->addrs[NDIRECT]){
+    bp1 = bread(ip->dev, ip->addrs[NDIRECT]);
+    a1 = (uint*)bp1->data;
+    for(int j = 0; j < NINDIRECT; j++)
+      if(a1[j])
+        bfree(ip->dev, a1[j]);
+    brelse(bp1);
+    bfree(ip->dev, ip->addrs[NDIRECT]);
+    ip->addrs[NDIRECT] = 0;
+  }
+
+  // [NEW] Free doubly indirect
+  if(ip->addrs[NDIRECT+1]){
+    bp1 = bread(ip->dev, ip->addrs[NDIRECT+1]);
+    a1 = (uint*)bp1->data;
+    for(int i = 0; i < NINDIRECT; i++){
+      if(a1[i]){
+        bp2 = bread(ip->dev, a1[i]);
+        a2 = (uint*)bp2->data;
+        for(int j = 0; j < NINDIRECT; j++){
+          if(a2[j])
+            bfree(ip->dev, a2[j]);
+        }
+        brelse(bp2);
+        bfree(ip->dev, a1[i]);
+      }
+    }
+    brelse(bp1);
+    bfree(ip->dev, ip->addrs[NDIRECT+1]);
+    ip->addrs[NDIRECT+1] = 0;
+  }
+
+  ip->size = 0;
+  iupdate(ip);
 }
+
 
 // Copy stat information from inode.
 // Caller must hold ip->lock.
@@ -718,3 +810,69 @@ nameiparent(char *path, char *name)
 {
   return namex(path, 1, name);
 }
+
+//--------------------MODIFICATION------------------------
+// Create a symbolic link at 'path' pointing to 'target'
+int
+symlink(const char *target, const char *path)
+{
+    char name[DIRSIZ];
+    struct inode *ip, *dp;
+
+    begin_op();
+
+    // Get parent directory of the symlink
+    if((dp = nameiparent((char*)path, name)) == 0){
+        end_op();
+        return -1;
+    }
+    ilock(dp);
+
+    // Check if file already exists
+    if((ip = dirlookup(dp, name, 0)) != 0){
+        iunlockput(dp);
+        iput(ip);
+        end_op();
+        return -1;
+    }
+
+    // Allocate inode for symlink
+    if((ip = ialloc(dp->dev, T_SYMLINK)) == 0){
+        iunlockput(dp);
+        end_op();
+        return -1;
+    }
+
+    ilock(ip);
+    ip->nlink = 1;
+    ip->size = 0;
+    iupdate(ip);
+
+    // Add symlink entry in parent directory
+    if(dirlink(dp, name, ip->inum) < 0){
+        ip->nlink = 0;
+        iupdate(ip);
+        iunlockput(ip);
+        iunlockput(dp);
+        end_op();
+        return -1;
+    }
+
+    iunlockput(dp);
+
+    // Write the target path into the symlink inode
+    int len = strlen(target);
+    if(writei(ip, 0, (uint64)target, 0, len) != len){
+        ip->nlink = 0;
+        iupdate(ip);
+        iunlockput(ip);
+        end_op();
+        return -1;
+    }
+
+    iunlockput(ip);
+    end_op();
+    return 0;
+}
+
+//--------------------MODIFICATION------------------------

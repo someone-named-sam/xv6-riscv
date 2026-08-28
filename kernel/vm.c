@@ -97,9 +97,11 @@ kvminithart()
 pte_t *
 walk(pagetable_t pagetable, uint64 va, int alloc)
 {
-  if(va >= MAXVA)
-    panic("walk");
 
+  if(va >= MAXVA){
+    printf("walk panic: bad va=0x%p (alloc=%d)\n", (void*)va, alloc);
+    panic("walk");
+  }
   for(int level = 2; level > 0; level--) {
     pte_t *pte = &pagetable[PX(level, va)];
     if(*pte & PTE_V) {
@@ -189,6 +191,7 @@ uvmcreate()
 // Remove npages of mappings starting from va. va must be
 // page-aligned. It's OK if the mappings don't exist.
 // Optionally free the physical memory.
+// --- modified uvmunmap ---
 void
 uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 {
@@ -205,12 +208,11 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       continue;
     if(do_free){
       uint64 pa = PTE2PA(*pte);
-      kfree((void*)pa);
+      ref_dec(pa);           // <-- decrement refcount instead of always freeing
     }
     *pte = 0;
   }
 }
-
 // Allocate PTEs and physical memory to grow a process from oldsz to
 // newsz, which need not be page aligned.  Returns new size or 0 on error.
 uint64
@@ -299,28 +301,33 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
-      continue;   // page table entry hasn't been allocated
+      continue;   // no PTE
     if((*pte & PTE_V) == 0)
-      continue;   // physical page hasn't been allocated
+      continue;   // not valid
+
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
-    }
-  }
-  return 0;
 
- err:
-  uvmunmap(new, 0, i / PGSIZE, 1);
-  return -1;
+    // remove write permission and make COW
+    flags = (flags & ~PTE_W);
+
+    // map into child
+    if(mappages(new, i, PGSIZE, pa, flags) != 0){
+      uvmunmap(new, 0, i/PGSIZE, 1);
+      return -1;
+    }
+
+    // clear parent write too
+    *pte = (*pte & ~PTE_W);
+
+    // increase refcount
+    ref_inc(pa);
+  }
+
+  return 0;
 }
 
 // mark a PTE invalid for user access.
@@ -449,28 +456,73 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 // that was lazily allocated in sys_sbrk().
 // returns 0 if va is invalid or already mapped, or if
 // out of physical memory, and physical address if successful.
-uint64
-vmfault(pagetable_t pagetable, uint64 va, int read)
+/*uint64
+vmfault(pagetable_t pagetable, uint64 va, int write)
 {
-  uint64 mem;
   struct proc *p = myproc();
-
-  if (va >= p->sz)
-    return 0;
   va = PGROUNDDOWN(va);
-  if(ismapped(pagetable, va)) {
+
+  pte_t *pte = walk(pagetable, va, 0);
+  if(pte == 0 || !(*pte & PTE_V))
     return 0;
+
+  uint64 pa = PTE2PA(*pte);
+
+  if(write){
+    if(*pte & PTE_W)
+      return pa;  // already writable
+
+    if(ref_get(pa) > 1){
+      void *mem = kalloc();
+      if(mem == 0)
+        return 0;
+      memmove(mem, (void*)pa, PGSIZE);
+      ref_dec(pa);
+      *pte = PA2PTE(mem) | PTE_FLAGS(*pte) | PTE_W;
+      pa = (uint64)mem;
+    } else {
+      // single reference, just make writable
+      *pte |= PTE_W;
+    }
   }
-  mem = (uint64) kalloc();
-  if(mem == 0)
+
+  return pa;
+}*/
+
+
+uint64
+vmfault(pagetable_t pagetable, uint64 va, int write)
+{
+  va = PGROUNDDOWN(va);
+
+  // Make sure intermediate page tables exist
+  pte_t *pte = walk(pagetable, va, 1);
+  if(pte == 0 || !(*pte & PTE_V))
     return 0;
-  memset((void *) mem, 0, PGSIZE);
-  if (mappages(p->pagetable, va, PGSIZE, mem, PTE_W|PTE_U|PTE_R) != 0) {
-    kfree((void *)mem);
-    return 0;
+
+  uint64 pa = PTE2PA(*pte);
+
+  if(write){
+    if(*pte & PTE_W)
+      return pa;  // already writable
+
+    if(ref_get(pa) > 1){
+      void *mem = kalloc();
+      if(mem == 0)
+        return 0;
+      memmove(mem, (char*)pa, PGSIZE);  // just cast pa to char*
+      ref_dec(pa);
+      *pte = PA2PTE(mem) | (PTE_FLAGS(*pte) & ~PTE_W) | PTE_W; // preserve flags
+      pa = (uint64)mem;
+    } else {
+      *pte |= PTE_W;  // single reference, just make writable
+    }
   }
-  return mem;
+
+  return pa;
 }
+
+
 
 int
 ismapped(pagetable_t pagetable, uint64 va)

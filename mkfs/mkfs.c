@@ -258,8 +258,12 @@ iappend(uint inum, void *xp, int n)
   uint fbn, off, n1;
   struct dinode din;
   char buf[BSIZE];
+  //-------------------MODITICATION ------------------------
   uint indirect[NINDIRECT];
-  uint x;
+  uint double_indirect[NINDIRECT]; // for doubly-indirect addressing
+   //-------------------MODITICATION ------------------------
+
+   uint x;
 
   rinode(inum, &din);
   off = xint(din.size);
@@ -267,22 +271,52 @@ iappend(uint inum, void *xp, int n)
   while(n > 0){
     fbn = off / BSIZE;
     assert(fbn < MAXFILE);
-    if(fbn < NDIRECT){
-      if(xint(din.addrs[fbn]) == 0){
+
+    
+    //-------------------MODITICATION ------------------------
+    if (fbn < NDIRECT) {
+      // Direct blocks
+      if (xint(din.addrs[fbn]) == 0)
         din.addrs[fbn] = xint(freeblock++);
-      }
       x = xint(din.addrs[fbn]);
-    } else {
-      if(xint(din.addrs[NDIRECT]) == 0){
+
+    } else if (fbn < NDIRECT + NINDIRECT) {
+      // Single indirect
+      if (xint(din.addrs[NDIRECT]) == 0)
         din.addrs[NDIRECT] = xint(freeblock++);
-      }
       rsect(xint(din.addrs[NDIRECT]), (char*)indirect);
-      if(indirect[fbn - NDIRECT] == 0){
-        indirect[fbn - NDIRECT] = xint(freeblock++);
+
+      int idx = fbn - NDIRECT;
+      if (indirect[idx] == 0) {
+        indirect[idx] = xint(freeblock++);
         wsect(xint(din.addrs[NDIRECT]), (char*)indirect);
       }
-      x = xint(indirect[fbn-NDIRECT]);
+      x = xint(indirect[idx]);
+
+    } else {
+      // Doubly indirect
+      if (xint(din.addrs[NDIRECT + 1]) == 0)
+        din.addrs[NDIRECT + 1] = xint(freeblock++);
+
+      rsect(xint(din.addrs[NDIRECT + 1]), (char*)indirect);
+      int di = (fbn - NDIRECT - NINDIRECT) / NINDIRECT;
+      int si = (fbn - NDIRECT - NINDIRECT) % NINDIRECT;
+
+      if (indirect[di] == 0) {
+        indirect[di] = xint(freeblock++);
+        wsect(xint(din.addrs[NDIRECT + 1]), (char*)indirect);
+      }
+
+      rsect(xint(indirect[di]), (char*)double_indirect);
+      if (double_indirect[si] == 0) {
+        double_indirect[si] = xint(freeblock++);
+        wsect(xint(indirect[di]), (char*)double_indirect);
+      }
+
+      x = xint(double_indirect[si]);
     }
+    //-------------------MODITICATION ------------------------
+
     n1 = min(n, (fbn + 1) * BSIZE - off);
     rsect(x, buf);
     bcopy(p, buf + off - (fbn * BSIZE), n1);
